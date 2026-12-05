@@ -6,6 +6,15 @@
 
 ---
 
+## 🤖 AI 助手开箱即用（推荐 · 内置 Agent Skill）
+
+> [!TIP]
+> **不想手动改代码？直接把 [SKILL.md](SKILL.md) 交给 AI 即可！**
+>
+> 本仓库内置标准化技能文件 [SKILL.md](SKILL.md)（兼容 Antigravity、Claude Code、Codex、Cursor 等 AI 编程工具）。只需把本仓库或 `SKILL.md` 交给 AI，并提供你的现有 Mihomo 配置与代理参数，AI 即可自动完成：**核对分组名与冲突检查 → 生成本地 `proxy-chain.local.js`（不污染原文件） → Node.js 校验 → 引导导入客户端**。
+
+---
+
 ## 工作原理一览
 
 ```text
@@ -197,14 +206,10 @@ proxy-groups:
 
 ---
 
-## 配合 AI 开箱即用
-
-本仓库提供了一份面向 AI 助手的标准化技能说明文件 [SKILL.md](SKILL.md)。你可以直接将其交给支持 Agent Skills 的 AI 工具（或把内容粘贴到对话中），让 AI 自动读取你现有的 Mihomo 配置、检查分组名称、生成 `proxy-chain.local.js` 并用 Node.js 完成校验。
-
----
-
 ## 许可与使用声明
 
 本项目采用 [MIT License](LICENSE) 开源。
+
+本项目由作者在 GPT 6.2 与 Gemini 4 辅助下编写、校验并整理文档。
 
 本项目仅用于合法网络工程与通用代理配置学习。请遵守当地适用的法律法规。

@@ -1,3 +1,4 @@
+// Mihomo Proxy Chain v1.0.0
 // 用户配置区。请复制到本地文件后再填写实际连接参数。
 const chains = [
   {

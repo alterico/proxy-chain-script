@@ -1,36 +1,156 @@
 # Mihomo Proxy Chain
 
-一个无第三方依赖的 JavaScript 配置覆写脚本。填写标准代理连接参数后，脚本会把代理节点加入 Mihomo 配置，并通过 `dialer-proxy` 指定建立连接时使用的前置代理。
+一个无第三方依赖的 JavaScript 配置覆写脚本，用于在支持 `main(config)` 覆写机制的 Mihomo 客户端中，自动生成并注入**链式代理（Proxy Chaining）**配置。
 
-## 功能
+日常更新或切换配置文件时，手动修改 YAML 往往容易写错缩进或丢失自定义节点。使用本脚本，只需填好标准的代理连接参数，即可自动完成“新增末端节点 → 绑定 `dialer-proxy` → 加入目标分组”的全过程，并内置冲突与循环引用检查。
 
-- 批量注入 SOCKS5 和 HTTP 节点。每条配置可以指定不同的前置代理和目标组。
-- 按填写顺序追加目标组成员。已有同名成员留在首次出现的位置，重复项会清除。
-- 重复应用相同配置会复用已有节点。遇到同名但字段值不同或带有额外字段的节点时，脚本会报错。省略认证字段与填写空字符串等效。
-- 检查已有引用和显式循环引用。脚本沿 `proxy-groups[].proxies` 和节点的 `dialer-proxy` 检查前置路径。路径上若有开启 `include-all` 或 `include-all-proxies` 的组，脚本会报错，避免链式节点被纳入自己的前置组。即使组有筛选规则，也请改用显式列出成员的前置组。由 `use` 引入的供应商成员仍需在客户端核对。
+---
 
-## 参数
+## 工作原理一览
 
-在脚本顶部的 `chains` 数组中，每个对象定义一个末端代理。使用空数组 `[]` 可直接返回输入配置。
+```text
+客户端流量 ──▶ [前置代理 dialer-proxy] ──▶ [末端代理 Chained-Proxy] ──▶ 目标服务器
+```
 
-| 字段 | 类型 | 说明 |
+- **前置代理（`dialer-proxy`）**：你现有配置中已经存在的一个节点或代理组，负责建立到末端代理的连接。
+- **末端代理（本脚本注入的节点）**：你要新增的 SOCKS5 / HTTP 代理，最终由它连接目标服务器。
+- **目标组（`targetGroup`）**：你现有配置中用来切换节点的分组，脚本会自动把新增的末端代理追加到这个分组里。
+
+---
+
+## 核心功能
+
+- **零依赖、易复用**：纯原生 JavaScript，支持在 `chains` 数组中批量配置多个 SOCKS5 / HTTP 末端节点，每个节点可独立指定不同的前置代理和目标组。
+- **安全追加与幂等复用**：按填写顺序将节点追加到目标组；重复执行相同配置会自动复用已有节点并清理重复项；若遇到同名但参数不同的已有节点，会直接报错防止误覆盖。
+- **内置防错与防死循环检查**：
+  - 校验必填字段、端口范围、IP/域名格式及 Mihomo 保留名称（如 `DIRECT`、`GLOBAL`）。
+  - 检查前置代理和目标组是否存在，并沿 `proxy-groups[].proxies` 与 `dialer-proxy` 检测显式循环引用。
+  - 若前置路径上存在开启 `include-all` 或 `include-all-proxies` 的分组，脚本会主动报错拦截，避免新注入的末端节点被自动收录进自己的前置组而形成死循环（由 `use` 引入的供应商成员仍需在客户端手动核对）。
+
+---
+
+## 快速上手（4 步完成）
+
+### 第 1 步：准备本地脚本文件
+
+下载本仓库的 [proxy-chain.js](proxy-chain.js)，在本地复制一份并重命名为 `proxy-chain.local.js`（推荐在本地副本中修改参数，避免后续同步更新时覆盖自己的配置，也不会被 Git 误提交）。
+
+### 第 2 步：查清现有配置里的两个名字
+
+打开你正在使用的 Mihomo 客户端，查看当前配置的原始 YAML，找到 `proxy-groups:`（或 `proxies:`）区域，记下两个**完全一致的名称**（注意大小写、符号及原有空格）：
+
+1. **前置代理名**（填入 `dialer-proxy`）：作为第一跳的已有代理组或单个节点名，例如 `Upstream-Group`。
+2. **目标组名**（填入 `targetGroup`）：你想在哪个分组里看到并切换新节点，例如 `Target-Group`。
+
+### 第 3 步：填写脚本顶部的 `chains` 配置区
+
+用任意文本编辑器打开 `proxy-chain.local.js`，按需修改文件顶部的 `chains` 数组。以下提供三种常见写法：
+
+#### 场景 A：单个带账号密码的 SOCKS5 节点（最常见）
+
+```js
+const chains = [
+  {
+    name: 'Chained-Proxy',            // 自定义新节点名
+    type: 'socks5',                   // 支持 'socks5' 或 'http'
+    server: '198.51.100.1',           // 末端代理 IP 或域名（IPv6 不带方括号）
+    port: 1080,                       // 端口（整数，不加引号）
+    username: 'your_username',        // 用户名
+    password: 'your_password',        // 密码
+    'dialer-proxy': 'Upstream-Group', // 现有配置里的前置组/节点名
+    targetGroup: 'Target-Group',      // 现有配置里的目标组名
+  },
+];
+```
+
+#### 场景 B：无需认证的 HTTP 代理
+
+无需账密时，直接省略 `username` 和 `password` 两行即可（或同时留空 `''`）：
+
+```js
+const chains = [
+  {
+    name: 'Chained-HTTP',
+    type: 'http',
+    server: 'proxy.example.com',
+    port: 8080,
+    'dialer-proxy': 'Upstream-Group',
+    targetGroup: 'Target-Group',
+  },
+];
+```
+
+#### 场景 C：批量注入多个链式节点
+
+在 `chains` 数组中继续添加 `{ ... }` 对象即可，不同节点可以指向不同的前置代理和目标组：
+
+```js
+const chains = [
+  {
+    name: 'Chain-A',
+    type: 'socks5',
+    server: '198.51.100.1',
+    port: 1080,
+    username: 'user_a',
+    password: 'pass_a',
+    'dialer-proxy': 'Upstream-Group-A',
+    targetGroup: 'Target-Group',
+  },
+  {
+    name: 'Chain-B',
+    type: 'http',
+    server: '198.51.100.2',
+    port: 8080,
+    'dialer-proxy': 'Upstream-Group-B',
+    targetGroup: 'Target-Group',
+  },
+];
+```
+
+> **提示**：如果想暂时停用注入而不移除脚本，将 `chains` 改为空数组 `const chains = [];` 即可原样返回原配置。
+
+### 第 4 步：在客户端中加载并验证
+
+1. 确认你的 Mihomo 客户端支持 JavaScript 配置覆写（入口为 `main(config)`）。
+2. 在客户端的 **覆写 / 扩展脚本（Override / Script）** 功能中，导入本地的 `proxy-chain.local.js`（或将其内容粘贴到新建的 JS 覆写脚本中）。
+3. 将该脚本绑定到对应配置（或设为全局覆写），然后**重新加载配置**。
+4. 打开客户端的代理分组界面，进入你填写的 `targetGroup`，确认新节点已出现并选中测试连通性。
+
+---
+
+## 参数速查表
+
+| 字段 | 类型 | 是否必填 | 说明 |
+| --- | --- | --- | --- |
+| `name` | 字符串 | 必填 | 新末端代理名称，例如 `Chained-Proxy`。列表内须唯一，首尾不能有空白；不能与已有组名或 `DIRECT`、`GLOBAL` 等 Mihomo 保留名称冲突。 |
+| `type` | 字符串 | 必填 | 代理协议类型，仅支持 `socks5` 或 `http`。 |
+| `server` | 字符串 | 必填 | 主机名或 IP 地址，例如 `198.51.100.1`。首尾不能有空白，IPv6 地址省略方括号。 |
+| `port` | 整数 | 必填 | 端口号，`1` 至 `65535` 之间的整数（不要加引号），例如 `1080`。 |
+| `username` | 字符串 | 选填 | 代理用户名。须与 `password` 同时填写，或同时省略/留空。 |
+| `password` | 字符串 | 选填 | 代理密码。须与 `username` 同时填写，或同时省略/留空。 |
+| `dialer-proxy` | 字符串 | 必填 | 输入配置中已有的前置代理节点或组名，按原名精确填写（包含原有的首尾空格）。 |
+| `targetGroup` | 字符串 | 必填 | 输入配置中已有的目标组名，按原名精确填写。此字段仅供脚本定位分组，不会写入节点 YAML。 |
+
+---
+
+## 常见报错与排查
+
+| 报错提示 | 常见原因 | 解决方法 |
 | --- | --- | --- |
-| `name` | 字符串 | 末端代理名称，例如 `Chained-Proxy`。在批量列表中须唯一，首尾不能有空白。避开已有组名及 `DIRECT`、`GLOBAL` 等 Mihomo 保留名称。 |
-| `type` | 字符串 | `socks5` 或 `http`。 |
-| `server` | 字符串 | 主机名或 IP 地址，例如 `198.51.100.1`。首尾不能有空白，IPv6 地址省略方括号。 |
-| `port` | 整数 | `1` 至 `65535`，例如 `1080`。 |
-| `username` | 字符串 | 代理用户名。与 `password` 同时填写或同时留空。 |
-| `password` | 字符串 | 代理密码。与 `username` 同时填写或同时留空。 |
-| `dialer-proxy` | 字符串 | 输入配置中已有的代理节点或组名，例如 `Upstream-Group`。按原名填写，包括原有的首尾空格。 |
-| `targetGroup` | 字符串 | 输入配置中的目标组名，例如 `Target-Group`。按原名填写，包括原有的首尾空格。此字段仅供脚本使用。 |
+| `dialer-proxy 必须引用已有代理节点或代理组` / `targetGroup 必须引用已有代理组` | 填写的名称与原 YAML 不完全一致（常见于大小写、Emoji 或空格差异）。 | 打开原 YAML 复制完整名称，确保一字不差。 |
+| `代理链的前置路径包含自动纳入本地节点的组` | 你指定的前置组开启了 `include-all` 或 `include-all-proxies`，会导致新注入的末端节点反过来被收录进前置组。 | 改用一个手动列出成员的前置代理组，或直接填写单个前置节点名。 |
+| `代理链存在循环引用` | 前置代理与目标组形成了闭环（例如把 `Chained-Proxy` 放进了它自己的 `dialer-proxy` 所在分组）。 | 将 `dialer-proxy` 和 `targetGroup` 分开为不同的分组。 |
+| `username 和 password 必须同时填写或同时留空` | 只填了用户名或只填了密码。 | 需要认证就两个都填；不需要认证就两个都删掉或留空 `''`。 |
+| `name 与配置不同的已有代理节点同名` | 原 YAML 中已经存在同名节点，且连接参数不一致。 | 为当前脚本中的节点换一个新 `name`。 |
 
-## 使用
+---
 
-1. 确认客户端支持调用配置覆写脚本的 `main(config)` 入口，其中 `config` 是解析后的 Mihomo 配置对象。Mihomo 核心使用覆写结果中的 YAML 字段。
-2. 将 `proxy-chain.js` 复制为 `proxy-chain.local.js`，在本地副本的 `chains` 中填写连接参数。确认前置引用和目标组已在输入 YAML 中声明。
-3. 将本地副本加载为 JavaScript 覆写并应用配置。在客户端中核对目标组成员，选择新节点后验证连接。使用下方占位数据时可检查配置结构。
+## 输入与输出 YAML 示例
 
-前置代理负责建立到 `Chained-Proxy` 的连接。随后由 `Chained-Proxy` 连接目标地址。相关字段见 [Mihomo 代理链](https://wiki.metacubex.one/config/proxies/dialer-proxy/)、[SOCKS](https://wiki.metacubex.one/en/config/proxies/socks/) 和 [HTTP](https://wiki.metacubex.one/en/config/proxies/http/) 文档。
+以下展示使用脚本内置占位参数运行前后的 YAML 变化，也可作为排查配置结构的参考。相关语法参见官方 [Mihomo dialer-proxy](https://wiki.metacubex.one/config/proxies/dialer-proxy/)、[SOCKS](https://wiki.metacubex.one/en/config/proxies/socks/) 与 [HTTP](https://wiki.metacubex.one/en/config/proxies/http/) 文档。
+
+<details>
+<summary>点击展开输入 / 输出 YAML 对比</summary>
 
 ### 输入 YAML
 
@@ -50,8 +170,6 @@ proxy-groups:
 ```
 
 ### 输出 YAML
-
-使用脚本内置的占位参数时，输出等价于以下配置。也可以参考这个结构手动合并 YAML。
 
 ```yaml
 proxies:
@@ -74,6 +192,16 @@ proxy-groups:
     type: select
     proxies: [DIRECT, Chained-Proxy]
 ```
+
+</details>
+
+---
+
+## 配合 AI 开箱即用
+
+本仓库提供了一份面向 AI 助手的标准化技能说明文件 [SKILL.md](SKILL.md)。你可以直接将其交给支持 Agent Skills 的 AI 工具（或把内容粘贴到对话中），让 AI 自动读取你现有的 Mihomo 配置、检查分组名称、生成 `proxy-chain.local.js` 并用 Node.js 完成校验。
+
+---
 
 ## 许可与使用声明
 

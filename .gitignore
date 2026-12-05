@@ -1,0 +1,6 @@
+# 公开仓库只跟踪明确列出的发布文件。
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/proxy-chain.js
